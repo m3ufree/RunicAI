@@ -80,7 +80,6 @@ const loadUsage = () => {
 const now = () => new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 let counter = 0;
 const uid = () => 'm' + (++counter) + Date.now();
-const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 const WELCOME = 'Привет! 👋 **Runic 5.0 Ley** 🌟 — Liquid Glass edition. Спросите что-нибудь!';
 
@@ -115,24 +114,98 @@ const VOICES = [
   { id: 'calm', name: 'Спокойный', icon: '🌙', desc: 'Мягкий и медленный' },
 ];
 
-const QUICK_REPLIES = ['🎉 Итоги 2026', '🤔 Рассуждение', '🔍 Поиск python', 'Шахматы', '67', 'Помощь'];
+const QUICK_REPLIES = ['Что умеешь?', 'Реши 2+2*3', 'Помоги с Python', 'Расскажи анекдот', 'Мотивируй', 'Который час?'];
 
-function getBotReply(text) {
-  const t = text.toLowerCase();
+function calculateExpression(expression) {
+  const normalized = expression.replace(/,/g, '.').replace(/\s/g, '');
+  const tokens = normalized.match(/\d+(?:\.\d+)?|[+\-*/%^()]/g) || [];
+  if (!tokens.length || tokens.join('') !== normalized) return null;
+  let position = 0;
+  function parseExpression() {
+    let value = parseTerm();
+    while (tokens[position] === '+' || tokens[position] === '-') {
+      const operator = tokens[position++];
+      const right = parseTerm();
+      value = operator === '+' ? value + right : value - right;
+    }
+    return value;
+  }
+  function parseTerm() {
+    let value = parsePower();
+    while (['*', '/', '%'].includes(tokens[position])) {
+      const operator = tokens[position++];
+      const right = parsePower();
+      if ((operator === '/' || operator === '%') && right === 0) return NaN;
+      value = operator === '*' ? value * right : operator === '/' ? value / right : value % right;
+    }
+    return value;
+  }
+  function parsePower() {
+    const value = parseUnary();
+    if (tokens[position] === '^') {
+      position++;
+      return Math.pow(value, parsePower());
+    }
+    return value;
+  }
+  function parseUnary() {
+    if (tokens[position] === '-') { position++; return -parseUnary(); }
+    if (tokens[position] === '+') { position++; return parseUnary(); }
+    return parsePrimary();
+  }
+  function parsePrimary() {
+    if (tokens[position] === '(') {
+      position++;
+      const value = parseExpression();
+      if (tokens[position] !== ')') return NaN;
+      position++;
+      return value;
+    }
+    const value = Number(tokens[position++]);
+    return Number.isFinite(value) ? value : NaN;
+  }
+  const result = parseExpression();
+  return position === tokens.length && Number.isFinite(result) ? result : null;
+}
+
+const formatNumber = (value) => Number.isInteger(value) ? String(value) : String(Number(value.toFixed(6)));
+const getLastUserText = (history) => {
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i] && history[i].role === 'user') return history[i].text;
+  }
+  return '';
+};
+
+function getBotReply(text, history = []) {
+  const t = text.toLowerCase().trim();
+  const mathMatch = text.match(/[-+]?\(?\d[\d\s+\-*/%^().,]*/);
+  if (mathMatch && /[-+*/%^()]/.test(mathMatch[0])) {
+    const result = calculateExpression(mathMatch[0]);
+    if (result !== null) return `Результат: **${formatNumber(result)}** 🧮`;
+  }
+  if (/(что умеешь|что ты умеешь|помощь|команды)/i.test(t)) return 'Могу решать простые примеры, объяснять базовый Python и JavaScript, помогать с шахматами, шутить и мотивировать. Что выберем?';
+  if (/(кто ты|твое имя|как тебя зовут)/i.test(t)) return 'Я RunicAI — локальный ассистент. Могу помогать с вопросами, примерами, кодом и идеями 🔮';
+  if (/(погод|температур|дожд|снег)/i.test(t)) return 'Для точного прогноза нужен город и доступ к погодному сервису. Сейчас я работаю локально.';
+  if (/(который час|сейчас время|какая дата|сегодня)/i.test(t)) return `Сейчас: **${new Date().toLocaleString('ru-RU')}**.`;
+  if (/(шахмат|шахматы|дебют|ход)/i.test(t)) return 'В шахматах начните с контроля центра и развития фигур. Пришлите позицию или вопрос о дебюте — разберём план ♟️';
+  if (/(анекдот|шутк|смешно)/i.test(t)) return 'Почему программист всегда прав? Потому что компилятор так решил 😄';
+  if (/(мотивац|вдохнов|подбодри)/i.test(t)) return 'Не ждите идеального момента. Сделайте маленький шаг сейчас — дальше будет проще 💪';
+  if (/(python|питон)/i.test(t)) return 'Python: `print([i ** 2 for i in range(5)])`\n\nХотите изменить пример или разобрать другую тему?';
+  if (/(javascript|\bjs\b|код|программ|функци|циклы)/i.test(t)) return 'JavaScript: `const squares = [0, 1, 2].map(i => i ** 2);`\n\nОпишите задачу или пришлите ошибку — разберём по шагам.';
   if (/\b(67|шестьдесят семь|six.?seven)\b/i.test(t)) return '67! 🔥 Легендарное число из мема. 6️⃣7️⃣';
   if (/\b(42|сорок два)\b/i.test(t)) return '42 🌌 — Ответ на Главный Вопрос Жизни, Вселенной и Всего Остального.';
-  if (/привет|hello|hi/i.test(t)) return 'Привет! 👋 Я RunicAI в стиле Liquid Glass. Чем помочь? ✨';
-  if (/как ты|как дела/i.test(t)) return 'Всё отлично! Стекло переливается, настроение боевое 🪟✨';
-  if (/кто ты/i.test(t)) return 'Я RunicAI — твой умный ассистент с интерфейсом Liquid Glass 🔮';
-  if (/спасибо|thanks/i.test(t)) return 'Пожалуйста! 😊 Обращайся!';
-  if (/пока|bye/i.test(t)) return 'Пока! Возвращайся скорее 🖖';
-  if (/python|питон/i.test(t)) return 'Python — простой и мощный язык 🐍\n\nfor i in range(5):\n    print(i**2)';
-  return pick([
-    'Интересный вопрос! 🤔 Давай подумаем вместе.',
-    'Хм, расскажи подробнее об этом 💭',
-    'Я в строе Liquid Glass и готов помочь ✨',
-    'Отличная тема! Что именно тебя интересует?',
-  ]);
+  if (/(привет|hello|hi|здравствуй)/i.test(t)) return 'Привет! 👋 Я RunicAI. Могу помочь с вопросами, кодом, вычислениями и идеями. Что нужно?';
+  if (/(как дела|как ты)/i.test(t)) return 'Всё хорошо, готов помогать! А у вас как настроение?';
+  if (/(спасибо|thanks|благодар)/i.test(t)) return 'Пожалуйста! Обращайтесь, если нужна помощь ещё 🙌';
+  if (/(пока|bye|до свидания)/i.test(t)) return 'Пока! Возвращайтесь, когда захотите продолжить 👋';
+  const previous = getLastUserText(history);
+  if (previous && /^(да|конечно|продолжи|расскажи подробнее|подробнее|а что дальше|что дальше)[.!? ]*$/i.test(t)) {
+    if (/python|питон|код|программ/i.test(previous)) return 'Конечно. Начните с простого примера, затем измените одно условие и посмотрите результат. Что попробуем сначала?';
+    if (/шахмат/i.test(previous)) return 'Продолжаем: сначала центр, затем развитие фигур и безопасность короля. Какой у вас следующий ход?';
+    return `Давай разберём «${previous.slice(0, 60)}» подробнее. Что стоит объяснить: идею, пример или пошаговый план?`;
+  }
+  const topic = text.trim().replace(/[.!?]+$/, '').slice(0, 80);
+  return `Понял запрос: «${topic}». Уточните, пожалуйста, нужен ли короткий ответ, пример или пошаговое объяснение?`;
 }
 
 function speak(text, voiceId) {
@@ -321,7 +394,7 @@ function App() {
     setInput('');
     setTyping(true);
     setTimeout(() => {
-      const reply = getBotReply(text);
+      const reply = getBotReply(text, messages);
       setMessages(m => [...m, { id: uid(), role: 'bot', text: reply, time: now() }]);
       setTyping(false);
       if (ttsOn) speak(reply, voice);
