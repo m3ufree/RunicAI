@@ -49,10 +49,11 @@ const { useState, useEffect, useRef } = React;
 
 const LS = {
   get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
-  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 
 const USAGE_KEY = 'runicai_usage_v1';
+const CHATS_KEY = 'runicai_chat_history_v1';
 const FREE_DAILY_LIMIT = 15;
 
 const localDateKey = (date = new Date()) => {
@@ -82,6 +83,21 @@ const uid = () => 'm' + (++counter) + Date.now();
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 
 const WELCOME = 'Привет! 👋 **Runic 5.0 Ley** 🌟 — Liquid Glass edition. Спросите что-нибудь!';
+
+const loadMessages = () => {
+  const saved = LS.get(CHATS_KEY);
+  if (!Array.isArray(saved)) return [{ id: uid(), role: 'bot', text: WELCOME, time: now() }];
+  const messages = saved.filter(m => m && (m.role === 'user' || m.role === 'bot') && typeof m.text === 'string').map(m => ({
+    id: typeof m.id === 'string' ? m.id : uid(),
+    role: m.role,
+    text: m.text,
+    time: typeof m.time === 'string' ? m.time : now(),
+  }));
+  return messages.length ? messages : [{ id: uid(), role: 'bot', text: WELCOME, time: now() }];
+};
+
+const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const formatMessage = (text) => escapeHtml(text).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
 
 const MODES = [
   { id: 'ley', label: 'Runic 5.0 Ley', icon: '🌟', desc: 'Апгрейд Fast. Быстрая и умная' },
@@ -225,7 +241,7 @@ function SettingsModal({ onClose, dark, setDark, voice, setVoice, ttsOn, setTtsO
 }
 
 function App() {
-  const [messages, setMessages] = useState([{ id: uid(), role: 'bot', text: WELCOME, time: now() }]);
+  const [messages, setMessages] = useState(loadMessages);
   const [input, setInput] = useState('');
   const [typing, setTyping] = useState(false);
   const [mode, setMode] = useState('ley');
@@ -243,6 +259,9 @@ function App() {
     usageRef.current = usage;
     LS.set(USAGE_KEY, usage);
   }, [usage]);
+  useEffect(() => {
+    LS.set(CHATS_KEY, messages);
+  }, [messages]);
   useEffect(() => {
     let timer;
     const resetIfNeeded = () => {
@@ -330,7 +349,7 @@ function App() {
         React.createElement('div', null,
           React.createElement('div', {
             className: 'bubble glass ' + (dark ? 'glass-dark' : ''),
-            dangerouslySetInnerHTML: { __html: m.text.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>') }
+            dangerouslySetInnerHTML: { __html: formatMessage(m.text) }
           }),
           React.createElement('div', { className: 'msg-time' }, m.time)
         )
