@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#4D6BFE">
+<title>RunicAI · Liquid Glass</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 30%, #4D6BFE 70%, #7c3aed 100%);
+    background-attachment: fixed;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #root { height: 100%; width: 100%; }
+  #loader { color: #fff; text-align: center; font-size: 18px; }
+  #loader .spinner { width: 40px; height: 40px; border: 3px solid rgba(255,255,255,0.3); border-top-color: #fff; border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto 16px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #error { color: #fff; background: rgba(0,0,0,0.3); padding: 20px; border-radius: 16px; max-width: 400px; margin: 20px; font-size: 14px; display: none; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<div id="root"><div id="loader"><div class="spinner"></div>Загрузка RunicAI...</div></div>
+<div id="error"></div>
+
+<script>
+  window.onerror = function(msg, url, line, col, err) {
+    var e = document.getElementById('error');
+    e.style.display = 'block';
+    e.textContent = 'Ошибка: ' + msg + '\n' + (url || '') + ':' + (line || '');
+    return false;
+  };
+  setTimeout(function() {
+    if (typeof React === 'undefined' || typeof ReactDOM === 'undefined') {
+      var e = document.getElementById('error');
+      e.style.display = 'block';
+      e.textContent = 'Не удалось загрузить React с CDN.\nПроверь интернет-соединение.';
+    }
+  }, 8000);
+</script>
+
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+
+<script>
+const { useState, useEffect, useRef } = React;
+
+const LS = {
+  get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+
+const USAGE_KEY = 'runicai_usage_v1';
+const CHATS_KEY = 'runicai_chat_history_v1';
+const FREE_DAILY_LIMIT = 15;
+
+const localDateKey = (date = new Date()) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const freshUsage = (plan = 'free') => ({ date: localDateKey(), count: 0, plan });
+
+const loadUsage = () => {
+  const saved = LS.get(USAGE_KEY);
+  const plan = saved && saved.plan === 'pro' ? 'pro' : 'free';
+  if (!saved || saved.date !== localDateKey()) return freshUsage(plan);
+  const count = Number(saved.count);
+  return {
+    date: saved.date,
+    count: Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0,
+    plan,
+  };
+};
+
+const now = () => new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+let counter = 0;
+const uid = () => 'm' + (++counter) + Date.now();
+
+const WELCOME = 'Привет! 👋 **Runic 5.0 Ley** 🌟 — Liquid Glass edition. Спросите что-нибудь!';
+
+const loadMessages = () => {
+  const saved = LS.get(CHATS_KEY);
+  if (!Array.isArray(saved)) return [{ id: uid(), role: 'bot', text: WELCOME, time: now() }];
+  const messages = saved.filter(m => m && (m.role === 'user' || m.role === 'bot') && typeof m.text === 'string').map(m => ({
+    id: typeof m.id === 'string' ? m.id : uid(),
+    role: m.role,
+    text: m.text,
+    time: typeof m.time === 'string' ? m.time : now(),
+  }));
+  return messages.length ? messages : [{ id: uid(), role: 'bot', text: WELCOME, time: now() }];
+};
+
+const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const formatMessage = (text) => escapeHtml(text).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\n/g, '<br>');
+
+const MODES = [
+  { id: 'ley', label: 'Runic 5.0 Ley', icon: '🌟', desc: 'Апгрейд Fast. Быстрая и умная' },
+  { id: 'rex', label: 'Runic 4 Rex', icon: '👑', desc: 'Король моделей' },
+  { id: 'large', label: 'Runic 3 Large', icon: '🧠', desc: 'Флагман. Самая умная' },
+  { id: 'code', label: 'RunicAI Code', icon: '⌨️', desc: 'Спецмодель для кода' },
+  { id: 'work', label: 'Work', icon: '📋', desc: 'Работа и продуктивность' },
+  { id: 'ultra', label: 'Ultra', icon: '⚡', desc: 'Всё вместе' },
+];
+
+const VOICES = [
+  { id: 'normal', name: 'Ровный', icon: '🔊', desc: 'Нейтральный женский' },
+  { id: 'deep', name: 'Глубокий', icon: '🎙️', desc: 'Мужской, низкий' },
+  { id: 'bright', name: 'Яркий', icon: '✨', desc: 'Энергичный' },
+  { id: 'calm', name: 'Спокойный', icon: '🌙', desc: 'Мягкий и медленный' },
+];
+
+const QUICK_REPLIES = ['Что умеешь?', 'Реши 2+2*3', 'Помоги с Python', 'Расскажи анекдот', 'Мотивируй', 'Который час?'];
+
+function calculateExpression(expression) {
+  const normalized = expression.replace(/,/g, '.').replace(/\s/g, '');
+  const tokens = normalized.match(/\d+(?:\.\d+)?|[+\-*/%^()]/g) || [];
+  if (!tokens.length || tokens.join('') !== normalized) return null;
+  let position = 0;
+  function parseExpression() {
+    let value = parseTerm();
+    while (tokens[position] === '+' || tokens[position] === '-') {
+      const operator = tokens[position++];
+      const right = parseTerm();
+      value = operator === '+' ? value + right : value - right;
+    }
+    return value;
+  }
+  function parseTerm() {
+    let value = parsePower();
+    while (['*', '/', '%'].includes(tokens[position])) {
+      const operator = tokens[position++];
+      const right = parsePower();
+      if ((operator === '/' || operator === '%') && right === 0) return NaN;
+      value = operator === '*' ? value * right : operator === '/' ? value / right : value % right;
+    }
+    return value;
+  }
+  function parsePower() {
+    const value = parseUnary();
+    if (tokens[position] === '^') {
+      position++;
+      return Math.pow(value, parsePower());
+    }
+    return value;
+  }
+  function parseUnary() {
+    if (tokens[position] === '-') { position++; return -parseUnary(); }
+    if (tokens[position] === '+') { position++; return parseUnary(); }
+    return parsePrimary();
+  }
+  function parsePrimary() {
+    if (tokens[position] === '(') {
+      position++;
+      const value = parseExpression();
+      if (tokens[position] !== ')') return NaN;
+      position++;
+      return value;
+    }
+    const value = Number(tokens[position++]);
+    return Number.isFinite(value) ? value : NaN;
+  }
+  const result = parseExpression();
+  return position === tokens.length && Number.isFinite(result) ? result : null;
+}
+
+const formatNumber = (value) => Number.isInteger(value) ? String(value) : String(Number(value.toFixed(6)));
+const getLastUserText = (history) => {
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i] && history[i].role === 'user') return history[i].text;
+  }
+  return '';
+};
+
+function getBotReply(text, history = []) {
+  const t = text.toLowerCase().trim();
+  const mathMatch = text.match(/[-+]?\(?\d[\d\s+\-*/%^().,]*/);
+  if (mathMatch && /[-+*/%^()]/.test(mathMatch[0])) {
+    const result = calculateExpression(mathMatch[0]);
+    if (result !== null) return `Результат: **${formatNumber(result)}** 🧮`;
+  }
+  if (/(что умеешь|что ты умеешь|помощь|команды)/i.test(t)) return 'Могу решать простые примеры, объяснять базовый Python и JavaScript, помогать с шахматами, шутить и мотивировать. Что выберем?';
+  if (/(кто ты|твое имя|как тебя зовут)/i.test(t)) return 'Я RunicAI — локальный ассистент. Могу помогать с вопросами, примерами, кодом и идеями 🔮';
+  if (/(погод|температур|дожд|снег)/i.test(t)) return 'Для точного прогноза нужен город и доступ к погодному сервису. Сейчас я работаю локально.';
+  if (/(который час|сейчас время|какая дата|сегодня)/i.test(t)) return `Сейчас: **${new Date().toLocaleString('ru-RU')}**.`;
+  if (/(шахмат|шахматы|дебют|ход)/i.test(t)) return 'В шахматах начните с контроля центра и развития фигур. Пришлите позицию или вопрос о дебюте — разберём план ♟️';
+  if (/(анекдот|шутк|смешно)/i.test(t)) return 'Почему программист всегда прав? Потому что компилятор так решил 😄';
+  if (/(мотивац|вдохнов|подбодри)/i.test(t)) return 'Не ждите идеального момента. Сделайте маленький шаг сейчас — дальше будет проще 💪';
+  if (/(python|питон)/i.test(t)) return 'Python: `print([i ** 2 for i in range(5)])`\n\nХотите изменить пример или разобрать другую тему?';
+  if (/(javascript|\bjs\b|код|программ|функци|циклы)/i.test(t)) return 'JavaScript: `const squares = [0, 1, 2].map(i => i ** 2);`\n\nОпишите задачу или пришлите ошибку — разберём по шагам.';
+  if (/\b(67|шестьдесят семь|six.?seven)\b/i.test(t)) return '67! 🔥 Легендарное число из мема. 6️⃣7️⃣';
+  if (/\b(42|сорок два)\b/i.test(t)) return '42 🌌 — Ответ на Главный Вопрос Жизни, Вселенной и Всего Остального.';
+  if (/(привет|hello|hi|здравствуй)/i.test(t)) return 'Привет! 👋 Я RunicAI. Могу помочь с вопросами, кодом, вычислениями и идеями. Что нужно?';
+  if (/(как дела|как ты)/i.test(t)) return 'Всё хорошо, готов помогать! А у вас как настроение?';
+  if (/(спасибо|thanks|благодар)/i.test(t)) return 'Пожалуйста! Обращайтесь, если нужна помощь ещё 🙌';
+  if (/(пока|bye|до свидания)/i.test(t)) return 'Пока! Возвращайтесь, когда захотите продолжить 👋';
+  const previous = getLastUserText(history);
+  if (previous && /^(да|конечно|продолжи|расскажи подробнее|подробнее|а что дальше|что дальше)[.!? ]*$/i.test(t)) {
+    if (/python|питон|код|программ/i.test(previous)) return 'Конечно. Начните с простого примера, затем измените одно условие и посмотрите результат. Что попробуем сначала?';
+    if (/шахмат/i.test(previous)) return 'Продолжаем: сначала центр, затем развитие фигур и безопасность короля. Какой у вас следующий ход?';
+    return `Давай разберём «${previous.slice(0, 60)}» подробнее. Что стоит объяснить: идею, пример или пошаговый план?`;
+  }
+  const topic = text.trim().replace(/[.!?]+$/, '').slice(0, 80);
+  return `Понял запрос: «${topic}». Уточните, пожалуйста, нужен ли короткий ответ, пример или пошаговое объяснение?`;
+}
+
+function speak(text, voiceId) {
+  if (!('speechSynthesis' in window)) return;
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text.replace(/\*\*/g, ''));
+  u.lang = 'ru-RU';
+  const rates = { normal: 1, deep: 0.85, bright: 1.15, calm: 0.9 };
+  u.rate = rates[voiceId] || 1;
+  window.speechSynthesis.speak(u);
+}
+
+function GlassToggle({ on, onChange }) {
+  return React.createElement('button', { className: 'toggle ' + (on ? 'on' : 'off'), onClick: () => onChange(!on) });
+}
+
+function SettingsModal({ onClose, dark, setDark, voice, setVoice, ttsOn, setTtsOn, mode, setMode, usage, onBuyPro }) {
+  const isPro = usage.plan === 'pro';
+  const remaining = Math.max(FREE_DAILY_LIMIT - usage.count, 0);
+  return React.createElement('div', { className: 'overlay', onClick: onClose },
+    React.createElement('div', { className: 'modal glass-strong ' + (dark ? 'glass-dark' : ''), onClick: e => e.stopPropagation() },
+      React.createElement('div', { className: 'modal-header' },
+        React.createElement('div', { className: 'modal-title' }, '⚙️ Настройки'),
+        React.createElement('button', { className: 'gbtn icon', onClick: onClose }, '✕')
+      ),
+      React.createElement('div', { className: 'modal-body' },
+        // Plan and daily limit
+        React.createElement('div', { className: 'setting-row glass' },
+          React.createElement('div', { className: 'setting-icon' }, isPro ? '💎' : '🆓'),
+          React.createElement('div', { style: { flex: 1 } },
+            React.createElement('div', { className: 'setting-label' }, isPro ? 'Tariff Pro' : 'Tariff Free'),
+            React.createElement('div', { className: 'setting-desc' }, isPro ? 'Без лимитов' : remaining + ' из ' + FREE_DAILY_LIMIT + ' сообщений сегодня'),
+            !isPro && React.createElement('div', { className: 'setting-desc' }, 'Сброс в 00:00 по местному времени')
+          ),
+          !isPro && React.createElement('button', { className: 'gbtn primary', onClick: onBuyPro }, 'Купить Pro')
+        ),
+        // Theme
+        React.createElement('div', { className: 'setting-row glass' },
+          React.createElement('div', { className: 'setting-icon' }, dark ? '🌙' : '☀️'),
+          React.createElement('div', { style: { flex: 1 } },
+            React.createElement('div', { className: 'setting-label' }, 'Тёмная тема'),
+            React.createElement('div', { className: 'setting-desc' }, dark ? 'Liquid Dark Glass' : 'Liquid Light Glass')
+          ),
+          React.createElement('div', { className: 'setting-control' }, React.createElement(GlassToggle, { on: dark, onChange: setDark }))
+        ),
+        // Voice
+        React.createElement('div', { className: 'setting-row glass', style: { flexDirection: 'column', alignItems: 'stretch' } },
+          React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+            React.createElement('div', { className: 'setting-icon' }, '🔊'),
+            React.createElement('div', { style: { flex: 1 } },
+              React.createElement('div', { className: 'setting-label' }, 'Озвучка ответов'),
+              React.createElement('div', { className: 'setting-desc' }, ttsOn ? 'Включена' : 'Выключена')
+            ),
+            React.createElement(GlassToggle, { on: ttsOn, onChange: setTtsOn })
+          ),
+          ttsOn && React.createElement('div', { className: 'model-list', style: { marginTop: 10 } },
+            VOICES.map(v => React.createElement('div', {
+              key: v.id,
+              className: 'voice-item ' + (voice === v.id ? 'active' : ''),
+              onClick: () => { setVoice(v.id); speak('Голос ' + v.name + ' выбран', v.id); }
+            },
+              React.createElement('span', { style: { fontSize: 18 } }, v.icon),
+              React.createElement('div', null,
+                React.createElement('div', { className: 'setting-label', style: { fontSize: 13 } }, v.name),
+                React.createElement('div', { className: 'setting-desc' }, v.desc)
+              ),
+              voice === v.id && React.createElement('span', { className: 'model-check' }, '✓')
+            ))
+          )
+        ),
+        // Model
+        React.createElement('div', { className: 'setting-row glass', style: { flexDirection: 'column', alignItems: 'stretch' } },
+          React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+            React.createElement('div', { className: 'setting-icon' }, '🧠'),
+            React.createElement('div', null,
+              React.createElement('div', { className: 'setting-label' }, 'Модель'),
+              React.createElement('div', { className: 'setting-desc' }, (MODES.find(m => m.id === mode) || {}).label)
+            )
+          ),
+          React.createElement('div', { className: 'model-list', style: { marginTop: 10 } },
+            MODES.map(m => React.createElement('div', {
+              key: m.id,
+              className: 'model-item ' + (mode === m.id ? 'active' : ''),
+              onClick: () => setMode(m.id)
+            },
+              React.createElement('span', { className: 'model-icon' }, m.icon),
+              React.createElement('div', null,
+                React.createElement('div', { className: 'model-name' }, m.label),
+                React.createElement('div', { className: 'model-desc' }, m.desc)
+              ),
+              mode === m.id && React.createElement('span', { className: 'model-check' }, '✓')
+            ))
+          )
+        ),
+        // About
+        React.createElement('div', { className: 'setting-row glass' },
+          React.createElement('div', { className: 'setting-icon' }, '📖'),
+          React.createElement('div', null,
+            React.createElement('div', { className: 'setting-label' }, 'О программе'),
+            React.createElement('div', { className: 'setting-desc' }, 'RunicAI · Liquid Glass · 2026')
+          )
+        )
+      )
+    )
+  );
+}
+
+function App() {
+  const [messages, setMessages] = useState(loadMessages);
+  const [input, setInput] = useState('');
+  const [typing, setTyping] = useState(false);
+  const [mode, setMode] = useState('ley');
+  const [dark, setDark] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [voice, setVoice] = useState('normal');
+  const [ttsOn, setTtsOn] = useState(true);
+  const [usage, setUsage] = useState(loadUsage);
+  const scrollRef = useRef(null);
+  const usageRef = useRef(usage);
+
+  useEffect(() => { document.body.className = dark ? '' : 'light'; }, [dark]);
+  useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [messages, typing]);
+  useEffect(() => {
+    usageRef.current = usage;
+    LS.set(USAGE_KEY, usage);
+  }, [usage]);
+  useEffect(() => {
+    LS.set(CHATS_KEY, messages);
+  }, [messages]);
+  useEffect(() => {
+    let timer;
+    const resetIfNeeded = () => {
+      const today = localDateKey();
+      if (usageRef.current.date === today) return;
+      const next = { ...usageRef.current, date: today, count: 0 };
+      usageRef.current = next;
+      setUsage(next);
+    };
+    const scheduleReset = () => {
+      const current = new Date();
+      const nextMidnight = new Date(current.getFullYear(), current.getMonth(), current.getDate() + 1, 0, 0, 0, 0);
+      const delay = Math.max(nextMidnight.getTime() - current.getTime() + 1000, 1000);
+      timer = setTimeout(() => {
+        resetIfNeeded();
+        scheduleReset();
+      }, delay);
+    };
+    resetIfNeeded();
+    scheduleReset();
+    window.addEventListener('focus', resetIfNeeded);
+    document.addEventListener('visibilitychange', resetIfNeeded);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('focus', resetIfNeeded);
+      document.removeEventListener('visibilitychange', resetIfNeeded);
+    };
+  }, []);
+
+  const isPro = usage.plan === 'pro';
+  const isLimitReached = !isPro && usage.count >= FREE_DAILY_LIMIT;
+
+  const buyPro = () => {
+    const next = { ...usageRef.current, plan: 'pro' };
+    usageRef.current = next;
+    setUsage(next);
+  };
+
+  const send = () => {
+    const text = input.trim();
+    if (!text || typing) return;
+    const today = localDateKey();
+    const current = usageRef.current.date === today
+      ? usageRef.current
+      : { ...usageRef.current, date: today, count: 0 };
+    if (current.plan !== 'pro' && current.count >= FREE_DAILY_LIMIT) {
+      if (current !== usageRef.current) {
+        usageRef.current = current;
+        setUsage(current);
+      }
+      return;
+    }
+    const next = current.plan === 'pro' ? current : { ...current, count: current.count + 1 };
+    usageRef.current = next;
+    setUsage(next);
+    setMessages(m => [...m, { id: uid(), role: 'user', text, time: now() }]);
+    setInput('');
+    setTyping(true);
+    setTimeout(() => {
+      const reply = getBotReply(text, messages);
+      setMessages(m => [...m, { id: uid(), role: 'bot', text: reply, time: now() }]);
+      setTyping(false);
+      if (ttsOn) speak(reply, voice);
+    }, 800 + Math.random() * 600);
+  };
+
+  const currentMode = MODES.find(m => m.id === mode);
+
+  return React.createElement('div', { className: 'app' },
+    // Header
+    React.createElement('div', { className: 'header glass ' + (dark ? 'glass-dark' : '') },
+      React.createElement('div', { className: 'logo' }, '🔮'),
+      React.createElement('div', null,
+        React.createElement('div', { className: 'title' }, 'RunicAI'),
+        React.createElement('div', { className: 'subtitle' }, currentMode ? currentMode.icon + ' ' + currentMode.label.replace('Runic ', '').replace('RunicAI ', '') : '')
+      ),
+      React.createElement('div', { className: 'header-btns' },
+        React.createElement('button', { className: 'gbtn icon', onClick: () => setShowSettings(true) }, '⚙️')
+      )
+    ),
+    // Chat
+    React.createElement('div', { className: 'chat-area glass ' + (dark ? 'glass-dark' : ''), ref: scrollRef },
+      messages.map(m => React.createElement('div', { key: m.id, className: 'msg ' + m.role },
+        React.createElement('div', { className: 'avatar ' + m.role }, m.role === 'bot' ? '🔮' : 'Я'),
+        React.createElement('div', null,
+          React.createElement('div', {
+            className: 'bubble glass ' + (dark ? 'glass-dark' : ''),
+            dangerouslySetInnerHTML: { __html: formatMessage(m.text) }
+          }),
+          React.createElement('div', { className: 'msg-time' }, m.time)
+        )
+      )),
+      typing && React.createElement('div', { className: 'msg bot' },
+        React.createElement('div', { className: 'avatar bot' }, '🔮'),
+        React.createElement('div', { className: 'bubble glass ' + (dark ? 'glass-dark' : '') },
+          React.createElement('div', { className: 'typing' },
+            React.createElement('span'), React.createElement('span'), React.createElement('span')
+          )
+        )
+      )
+    ),
+    // Daily limit notice
+    isLimitReached && React.createElement('div', {
+      className: 'limit-notice glass ' + (dark ? 'glass-dark' : ''),
+      role: 'status',
+      'aria-live': 'polite'
+    },
+      React.createElement('div', { className: 'limit-text' }, 'Извините, но ваши лимиты закончились. Вы можете писать завтра или послезавтра'),
+      React.createElement('button', { className: 'gbtn primary', onClick: buyPro }, 'Купить Pro')
+    ),
+    // Quick replies
+    React.createElement('div', { className: 'quick' },
+      QUICK_REPLIES.map(q => React.createElement('div', { key: q, className: 'chip', onClick: () => setInput(q) }, q))
+    ),
+    // Input
+    React.createElement('div', { className: 'input-area glass ' + (dark ? 'glass-dark' : '') },
+      React.createElement('div', { className: 'input-wrap' },
+        React.createElement('textarea', {
+          className: 'ginput',
+          value: input,
+          onChange: e => setInput(e.target.value),
+          onKeyDown: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } },
+          placeholder: 'Спросите что-нибудь…',
+          rows: 1
+        }),
+        React.createElement('button', {
+          className: 'gbtn icon',
+          onClick: () => {
+            const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SR) { setMessages(m => [...m, { id: uid(), role: 'bot', text: '🎤 Голосовой ввод не поддерживается', time: now() }]); return; }
+            const rec = new SR();
+            rec.lang = 'ru-RU';
+            rec.onresult = e => setInput(e.results[0][0].transcript);
+            rec.start();
+          }
+        }, '🎤'),
+        React.createElement('button', {
+          className: 'gbtn primary icon',
+          onClick: send,
+          disabled: !input.trim() || typing || isLimitReached,
+          style: { opacity: !input.trim() || isLimitReached ? 0.5 : 1 }
+        }, '➤')
+      )
+    ),
+    // Settings modal
+    showSettings && React.createElement(SettingsModal, {
+      onClose: () => setShowSettings(false),
+      dark, setDark,
+      voice, setVoice,
+      ttsOn, setTtsOn,
+      mode, setMode,
+      usage,
+      onBuyPro: buyPro
+    })
+  );
+}
+
+// Full CSS injected at runtime
+const css = `
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, sans-serif;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 30%, #4D6BFE 70%, #7c3aed 100%);
+    background-attachment: fixed;
+  }
+  body::before {
+    content: ''; position: fixed; inset: 0; z-index: -1;
+    background:
+      radial-gradient(ellipse 80% 50% at 20% 20%, rgba(124,58,237,0.3) 0%, transparent 50%),
+      radial-gradient(ellipse 60% 40% at 80% 60%, rgba(77,107,254,0.4) 0%, transparent 50%),
+      radial-gradient(ellipse 50% 30% at 50% 90%, rgba(102,126,234,0.3) 0%, transparent 50%);
+  }
+  #root { height: 100%; }
+  .glass {
+    background: rgba(255,255,255,0.12);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid rgba(255,255,255,0.22);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.12), inset 0 1px 0 rgba(255,255,255,0.25);
+  }
+  .glass-strong {
+    background: rgba(255,255,255,0.18);
+    backdrop-filter: blur(32px) saturate(200%);
+    -webkit-backdrop-filter: blur(32px) saturate(200%);
+    border: 1px solid rgba(255,255,255,0.3);
+    box-shadow: 0 12px 40px rgba(0,0,0,0.15), inset 0 1px 0 rgba(255,255,255,0.35);
+  }
+  .glass-dark { background: rgba(15,15,30,0.35); border: 1px solid rgba(255,255,255,0.12); box-shadow: 0 8px 32px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.08); }
+  .glass-dark.glass-strong { background: rgba(15,15,30,0.45); border: 1px solid rgba(255,255,255,0.18); }
+  .app { height: 100%; display: flex; flex-direction: column; max-width: 720px; margin: 0 auto; padding: 12px; gap: 12px; }
+  .header { border-radius: 28px; padding: 14px 20px; display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+  .chat-area { flex: 1; border-radius: 28px; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 14px; }
+  .input-area { border-radius: 28px; padding: 12px; flex-shrink: 0; }
+  .limit-notice { border-radius: 22px; padding: 14px 16px; display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+  .limit-text { color: #fff; font-size: 13px; line-height: 1.4; flex: 1; }
+  .limit-notice .gbtn { flex-shrink: 0; }
+  .logo { width: 42px; height: 42px; border-radius: 14px; background: linear-gradient(135deg, #4D6BFE, #7c3aed); display: flex; align-items: center; justify-content: center; font-size: 22px; flex-shrink: 0; }
+  .title { color: #fff; font-size: 17px; font-weight: 700; }
+  .subtitle { color: rgba(255,255,255,0.7); font-size: 11px; margin-top: 2px; }
+  .header-btns { margin-left: auto; display: flex; gap: 8px; }
+  .gbtn {
+    border: 1px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.12);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    color: #fff; border-radius: 14px; padding: 8px 14px; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: all 0.15s; display: flex; align-items: center; gap: 6px;
+  }
+  .gbtn:hover { background: rgba(255,255,255,0.22); }
+  .gbtn:active { transform: scale(0.95); }
+  .gbtn.primary { background: linear-gradient(135deg, #4D6BFE, #7c3aed); border-color: transparent; }
+  .gbtn.icon { padding: 8px; width: 38px; height: 38px; justify-content: center; border-radius: 12px; }
+  .msg { display: flex; gap: 10px; max-width: 85%; animation: msgIn 0.25s ease; }
+  @keyframes msgIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .msg.user { align-self: flex-end; flex-direction: row-reverse; }
+  .msg.bot { align-self: flex-start; }
+  .avatar { width: 32px; height: 32px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 16px; flex-shrink: 0; }
+  .avatar.bot { background: linear-gradient(135deg, #4D6BFE, #7c3aed); }
+  .avatar.user { background: rgba(255,255,255,0.2); border: 1px solid rgba(255,255,255,0.3); color: #fff; font-size: 12px; font-weight: 700; }
+  .bubble { border-radius: 22px; padding: 12px 16px; font-size: 14px; line-height: 1.5; }
+  .msg.bot .bubble { border-top-left-radius: 6px; color: #fff; background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.2); }
+  .msg.user .bubble { border-top-right-radius: 6px; background: linear-gradient(135deg, rgba(77,107,254,0.5), rgba(124,58,237,0.5)); border: 1px solid rgba(255,255,255,0.25); color: #fff; }
+  .msg-time { font-size: 10px; color: rgba(255,255,255,0.5); margin-top: 4px; padding: 0 4px; }
+  .msg.user .msg-time { text-align: right; }
+  .typing { display: flex; gap: 4px; padding: 4px 2px; }
+  .typing span { width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,0.6); animation: bounce 1.2s infinite; }
+  .typing span:nth-child(2) { animation-delay: 0.15s; }
+  .typing span:nth-child(3) { animation-delay: 0.3s; }
+  @keyframes bounce { 0%,60%,100% { transform: none; } 30% { transform: translateY(-4px); } }
+  .input-wrap { display: flex; gap: 8px; align-items: flex-end; }
+  .ginput {
+    flex: 1; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2);
+    border-radius: 20px; padding: 12px 18px; color: #fff; font-size: 14px; outline: none;
+    resize: none; font-family: inherit; max-height: 120px;
+  }
+  .ginput::placeholder { color: rgba(255,255,255,0.5); }
+  .quick { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 4px; }
+  .chip {
+    background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.2);
+    color: rgba(255,255,255,0.9); border-radius: 20px; padding: 6px 14px;
+    font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  .chip:active { transform: scale(0.95); }
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.3); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; }
+  .modal { border-radius: 28px; width: 100%; max-width: 400px; max-height: 85vh; overflow: hidden; display: flex; flex-direction: column; }
+  .modal-header { padding: 18px 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.15); flex-shrink: 0; }
+  .modal-title { color: #fff; font-size: 17px; font-weight: 700; }
+  .modal-body { padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .setting-row { border-radius: 18px; padding: 14px 16px; display: flex; align-items: center; gap: 12px; }
+  .setting-icon { width: 36px; height: 36px; border-radius: 12px; background: rgba(255,255,255,0.15); display: flex; align-items: center; justify-content: center; font-size: 18px; flex-shrink: 0; }
+  .setting-label { color: #fff; font-size: 14px; font-weight: 600; }
+  .setting-desc { color: rgba(255,255,255,0.6); font-size: 11px; margin-top: 2px; }
+  .setting-control { margin-left: auto; flex-shrink: 0; }
+  .toggle { width: 48px; height: 28px; border-radius: 14px; border: none; cursor: pointer; position: relative; padding: 0; }
+  .toggle::after { content: ''; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: left 0.2s; }
+  .toggle.on { background: linear-gradient(135deg, #4D6BFE, #7c3aed); }
+  .toggle.on::after { left: 23px; }
+  .toggle.off { background: rgba(255,255,255,0.2); }
+  .model-list { display: flex; flex-direction: column; gap: 8px; }
+  .model-item { border-radius: 16px; padding: 12px 14px; display: flex; align-items: center; gap: 12px; cursor: pointer; border: 1px solid transparent; }
+  .model-item.active { background: rgba(255,255,255,0.15); border-color: rgba(255,255,255,0.25); }
+  .model-icon { font-size: 22px; }
+  .model-name { color: #fff; font-size: 14px; font-weight: 600; }
+  .model-desc { color: rgba(255,255,255,0.5); font-size: 11px; margin-top: 2px; }
+  .model-check { margin-left: auto; color: #4ade80; font-size: 16px; }
+  .voice-item { border-radius: 14px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; cursor: pointer; border: 1px solid transparent; }
+  .voice-item.active { background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.2); }
+  body.light { background: linear-gradient(135deg, #e0e7ff 0%, #ede9fe 30%, #dbeafe 70%, #f3e8ff 100%); }
+  body.light::before { background:
+      radial-gradient(ellipse 80% 50% at 20% 20%, rgba(124,58,237,0.15) 0%, transparent 50%),
+      radial-gradient(ellipse 60% 40% at 80% 60%, rgba(77,107,254,0.2) 0%, transparent 50%); }
+  body.light .glass { background: rgba(255,255,255,0.4); border-color: rgba(255,255,255,0.5); }
+  body.light .glass-strong { background: rgba(255,255,255,0.55); }
+  body.light .title, body.light .modal-title, body.light .setting-label, body.light .model-name { color: #1e293b; }
+  body.light .subtitle, body.light .setting-desc, body.light .model-desc { color: rgba(30,41,59,0.6); }
+  body.light .msg.bot .bubble { background: rgba(255,255,255,0.5); color: #1e293b; }
+  body.light .msg.user .bubble { background: linear-gradient(135deg, rgba(77,107,254,0.25), rgba(124,58,237,0.25)); }
+  body.light .ginput { background: rgba(255,255,255,0.4); color: #1e293b; }
+  body.light .gbtn { background: rgba(255,255,255,0.4); color: #1e293b; }
+  body.light .chip { background: rgba(255,255,255,0.4); color: #1e293b; }
+  body.light .setting-icon { background: rgba(0,0,0,0.06); }
+  body.light .avatar.user { background: rgba(0,0,0,0.08); color: #1e293b; }
+  body.light .limit-text { color: #1e293b; }
+  @media (max-width: 600px) {
+    .app { padding: 8px; gap: 8px; }
+    .header, .chat-area, .input-area { border-radius: 22px; }
+    .msg { max-width: 92%; }
+    .glass, .glass-strong { backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+    .limit-notice { align-items: stretch; flex-direction: column; }
+  }
+`;
+const styleEl = document.createElement('style');
+styleEl.textContent = css;
+document.head.appendChild(styleEl);
+
+ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+</script>
+</body>
+</html>
